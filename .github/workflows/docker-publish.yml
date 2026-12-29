@@ -1,21 +1,33 @@
 ---
-name: Build and publish the container 
+# Pull requests are test-built only. Changes to master are published as
+# :latest and as the Alpine version in the Dockerfile, e.g. :3.25.1.
+name: Build and publish the container
 
 on:
+  pull_request:
   push:
-    tags:
-      - '*'
     branches:
-      - 'main'
-      - 'master'
+      - master
+    # Files that don't end up in the image
+    paths-ignore:
+      - '**.md'
+      - README
+      - Makefile
+      - crontab
+      - 'conf/**'
+      - .github/dependabot.yml
+  workflow_dispatch:
+
+# Publish one build at a time so :latest is always the newest
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE: ghcr.io/${{ github.repository }}
+  PUBLISH: ${{ github.ref == 'refs/heads/master' }}
 
 jobs:
-  build-and-push-image:
-
+  build:
     runs-on: ubuntu-latest
 
     permissions:
@@ -23,36 +35,44 @@ jobs:
       packages: write
 
     steps:
-      -
-        name: Checkout repository
+      - name: Checkout repository
         uses: actions/checkout@v7
 
-      -
-        name: Docker meta
+      - name: Read the Alpine version from the Dockerfile
+        id: alpine
+        run: |
+          version=$(sed -n 's/^FROM alpine:\([0-9][0-9.]*\).*/\1/p' Dockerfile | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::No 'FROM alpine:<version>' line found in the Dockerfile"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Docker meta
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=${{ steps.alpine.outputs.version }}
+            type=raw,value=latest
 
-      -
-        name: Set up Docker Buildx
+      - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      -
-        name: Log in to the Container registry
+      - name: Log in to the Container registry
+        if: env.PUBLISH == 'true'
         uses: docker/login-action@v4
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      -
-        name: Build and push
+      - name: Build and push
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
-          push: true
-          provenance: false
+          push: ${{ env.PUBLISH }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
